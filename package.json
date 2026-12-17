@@ -56,7 +56,6 @@
     "knip": "knip",
     "oxlint": "vp lint --max-warnings 0",
     "oxlint:fix": "vp lint --fix --max-warnings 0",
-    "prepare": "node scripts/install-git-hooks.mjs",
     "prepublishOnly": "pnpm build",
     "secretlint": "secretlint --secretlintignore .gitignore \"**/*\"",
     "sort": "sort-package-json",
