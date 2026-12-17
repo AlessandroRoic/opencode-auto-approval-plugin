@@ -817,3 +817,29 @@ describe("DecisionReviewer with long context", () => {
     );
   });
 });
+
+describe("DecisionReviewer with OpenRouter", () => {
+  it("posts System One verdicts to OpenRouter's /api/v1/systemone endpoint", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => answer({ choice: "allow" }));
+    const reviewer = new DecisionReviewer({
+      configuration: parsePluginConfiguration({
+        options: {
+          reviewer: {
+            backend: "decision",
+            decision: { provider: "openrouter", minAllowProbability: 0.9 },
+          },
+        },
+        env: { OPENROUTER_API_KEY: "or-key" },
+      }),
+      fetch,
+    });
+
+    const result = await reviewer.review(request);
+
+    expect(result.verdict).toBe("allow");
+    const [url, init] = fetch.mock.calls[0] ?? [];
+    expect(url).toBe("https://openrouter.ai/api/v1/systemone");
+    expect(init?.headers).toMatchObject({ authorization: "Bearer or-key" });
+    expect(JSON.parse(String(init?.body)).model).toBe("typesafe/jev-latest");
+  });
+});

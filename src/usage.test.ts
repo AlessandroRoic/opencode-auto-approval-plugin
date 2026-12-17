@@ -29,6 +29,7 @@ const record: UsageRecord = {
 
 const endpoints = {
   typesafe: "https://api.typesafe.ai/v1/systemone",
+  openrouter: "https://openrouter.ai/api/v1/systemone",
   cloudflare: "https://api.cloudflare.com/client/v4/accounts/x/ai/run/@cf/cloudflare/clef",
 } as const;
 
@@ -45,6 +46,8 @@ describe("costUSD", () => {
   it.each([
     ["typesafe", "jev-latest", 1_000_000, 0.042],
     ["typesafe", "jev-1.13.0", 500_000, 0.021],
+    ["openrouter", "typesafe/jev-latest", 1_000_000, 0.042],
+    ["openrouter", "jev-latest", 500_000, 0.021],
     ["cloudflare", "clef", 1_000_000, 0.24],
     ["cloudflare", "clef-flash", 1_000_000, 0.09],
   ] as const)("prices %s %s", (provider, model, inputTokens, expected) => {

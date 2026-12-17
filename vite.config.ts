@@ -94,8 +94,8 @@ export default defineConfig({
 
   // `vp staged`, run by the pre-commit hook (`.vite-hooks/pre-commit`).
   staged: {
-    "*": "npx secretlint",
-    "package.json": "npx sort-package-json",
+    "*": "secretlint",
+    "package.json": "sort-package-json",
     // Regenerate AI tool configurations when rulesync source files change.
     ".rulesync/**/*": () => "pnpm generate",
   },

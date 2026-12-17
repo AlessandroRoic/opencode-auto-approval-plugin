@@ -49,11 +49,14 @@ const cloudflarePrices = new Map([
  */
 const inputPricePerMillion: Record<DecisionProvider, (model: string) => number | undefined> = {
   typesafe: (model) => (model.startsWith("jev") ? 0.042 : undefined),
+  openrouter: (model) =>
+    model.startsWith("jev") || model.startsWith("typesafe/jev") ? 0.042 : undefined,
   cloudflare: (model) => cloudflarePrices.get(model),
 };
 
 const officialEndpoints: Record<DecisionProvider, string> = {
   typesafe: "https://api.typesafe.ai/",
+  openrouter: "https://openrouter.ai/api/v1/",
   cloudflare: "https://api.cloudflare.com/",
 };
 

@@ -22,7 +22,7 @@ const reviewerBackends = [
   "jev",
 ] as const;
 
-const decisionProviders = ["typesafe", "cloudflare"] as const;
+const decisionProviders = ["typesafe", "openrouter", "cloudflare"] as const;
 
 type ReviewerMode = (typeof reviewerModes)[number];
 
@@ -65,8 +65,9 @@ export type DecisionConfiguration = {
   /** The estimated `state` size above which an operation is not sent. */
   maxStateTokens: number;
   /**
-   * `typesafe` only: operations above `maxStateTokens` and up to this budget
-   * are sent with TypeSafe's long-context header instead of being too large.
+   * `typesafe` / `openrouter` only: operations above `maxStateTokens` and up
+   * to this budget are sent with TypeSafe's long-context header instead of being
+   * too large.
    */
   longContext?: LongContextConfiguration;
   onOversize: OversizeAction;
@@ -155,8 +156,11 @@ type Environment = Record<string, string | undefined>;
 
 const defaultTypeSafeBaseURL = "https://api.typesafe.ai";
 
+const defaultOpenRouterBaseURL = "https://openrouter.ai/api/v1";
+
 const defaultModels: Record<DecisionProvider, string> = {
   typesafe: "jev-latest",
+  openrouter: "typesafe/jev-latest",
   cloudflare: "clef",
 };
 
@@ -176,6 +180,7 @@ const defaultMinAllowProbability = 0.6;
  */
 const defaultMaxStateTokens: Record<DecisionProvider, number> = {
   typesafe: 28_000,
+  openrouter: 28_000,
   cloudflare: 20_000,
 };
 
@@ -264,6 +269,7 @@ const typeSafeOptionsSchema = z.object({
 
 const decisionOptionsSchema = z.discriminatedUnion("provider", [
   z.object({ provider: z.literal("typesafe"), ...typeSafeOptionsSchema.shape }),
+  z.object({ provider: z.literal("openrouter"), ...typeSafeOptionsSchema.shape }),
   z.object({
     provider: z.literal("cloudflare"),
     ...decisionOptionsShape,
@@ -686,13 +692,18 @@ function decisionConfiguration(input: {
   const value = reviewer?.decision ?? reviewer?.decisionModel;
   if (value === undefined) {
     throw invalidOptions(
-      'the decision backend needs reviewer.decision with a provider ("typesafe" or "cloudflare").',
+      'the decision backend needs reviewer.decision with a provider ("typesafe", "openrouter", or "cloudflare").',
     );
   }
   const options = parseOptions({ schema: decisionOptionsSchema, value, prefix });
-  return options.provider === "typesafe"
-    ? typeSafeConfiguration({ options, env: input.env, prefix })
-    : cloudflareConfiguration({ options, env: input.env, prefix });
+  switch (options.provider) {
+    case "typesafe":
+      return typeSafeConfiguration({ options, env: input.env, prefix });
+    case "openrouter":
+      return openRouterDecisionConfiguration({ options, env: input.env, prefix });
+    case "cloudflare":
+      return cloudflareConfiguration({ options, env: input.env, prefix });
+  }
 }
 
 function typeSafeConfiguration(input: {
@@ -701,27 +712,69 @@ function typeSafeConfiguration(input: {
   /** Where the options were written, for error messages. */
   prefix: string;
 }): DecisionConfiguration {
+  return systemOneConfiguration({
+    provider: "typesafe",
+    options: input.options,
+    env: input.env,
+    prefix: input.prefix,
+    envKeyName: "TYPESAFE_API_KEY",
+    envBaseURLName: "TYPESAFE_BASE_URL",
+    defaultBaseURL: defaultTypeSafeBaseURL,
+    resolveEndpoint: typeSafeEndpoint,
+  });
+}
+
+function openRouterDecisionConfiguration(input: {
+  options: Extract<DecisionOptions, { provider: "openrouter" }>;
+  env: Environment;
+  /** Where the options were written, for error messages. */
+  prefix: string;
+}): DecisionConfiguration {
+  return systemOneConfiguration({
+    provider: "openrouter",
+    options: input.options,
+    env: input.env,
+    prefix: input.prefix,
+    envKeyName: "OPENROUTER_API_KEY",
+    envBaseURLName: "OPENROUTER_BASE_URL",
+    defaultBaseURL: defaultOpenRouterBaseURL,
+    resolveEndpoint: openRouterSystemOneEndpoint,
+  });
+}
+
+function systemOneConfiguration(input: {
+  provider: "typesafe" | "openrouter";
+  options: Extract<DecisionOptions, { provider: "typesafe" | "openrouter" }>;
+  env: Environment;
+  prefix: string;
+  envKeyName: string;
+  envBaseURLName: string;
+  defaultBaseURL: string;
+  resolveEndpoint: (baseURL: string) => string;
+}): DecisionConfiguration {
   // The key and the base URL must come from the same place: whoever serves
   // the base URL receives the key and decides every verdict, so one source
   // must not be able to redirect a key supplied by another.
   const optionKey = nonBlank(input.options.apiKey);
-  const envKey = nonBlank(input.env.TYPESAFE_API_KEY);
+  const envKey = nonBlank(input.env[input.envKeyName]);
   const optionBaseURL = nonBlank(input.options.baseURL);
   if (optionKey === undefined && optionBaseURL !== undefined) {
     throw invalidOptions(
-      `${input.prefix}.baseURL needs ${input.prefix}.apiKey next to it; with TYPESAFE_API_KEY use TYPESAFE_BASE_URL.`,
+      `${input.prefix}.baseURL needs ${input.prefix}.apiKey next to it; with ${input.envKeyName} use ${input.envBaseURLName}.`,
     );
   }
   const source =
     optionKey === undefined
-      ? { apiKey: envKey, baseURL: nonBlank(input.env.TYPESAFE_BASE_URL) }
+      ? { apiKey: envKey, baseURL: nonBlank(input.env[input.envBaseURLName]) }
       : { apiKey: optionKey, baseURL: optionBaseURL };
   const apiKey = source.apiKey;
   if (apiKey === undefined) {
-    throw invalidOptions(`the typesafe provider needs ${input.prefix}.apiKey or TYPESAFE_API_KEY.`);
+    throw invalidOptions(
+      `the ${input.provider} provider needs ${input.prefix}.apiKey or ${input.envKeyName}.`,
+    );
   }
   const minAllowProbability = input.options.minAllowProbability ?? defaultMinAllowProbability;
-  const maxStateTokens = input.options.maxStateTokens ?? defaultMaxStateTokens.typesafe;
+  const maxStateTokens = input.options.maxStateTokens ?? defaultMaxStateTokens[input.provider];
   const longContext = longContextConfiguration({
     options: input.options.longContext,
     minAllowProbability,
@@ -729,10 +782,10 @@ function typeSafeConfiguration(input: {
     prefix: input.prefix,
   });
   return {
-    provider: "typesafe",
+    provider: input.provider,
     apiKey,
-    endpoint: typeSafeEndpoint(source.baseURL ?? defaultTypeSafeBaseURL),
-    model: input.options.model ?? defaultModels.typesafe,
+    endpoint: input.resolveEndpoint(source.baseURL ?? input.defaultBaseURL),
+    model: input.options.model ?? defaultModels[input.provider],
     minAllowProbability,
     maxStateTokens,
     ...(longContext === undefined ? {} : { longContext }),
@@ -910,23 +963,48 @@ function vendorChatConfiguration(input: {
 }
 
 /**
- * OpenAI-compatible base URLs carry a path (`/v1`, `/api/v1`), so unlike the
- * TypeSafe origin a path is kept; credentials, a query or a fragment are not.
+ * Validates an HTTP(S) base URL shared by path-bearing and origin-only
+ * providers: rejects non-HTTP schemes, non-loopback plain HTTP, credentials,
+ * queries, and fragments.
  */
-function chatEndpoint(baseURL: string): string {
+function validatedHTTPURL(baseURL: string, label: string): URL {
   let url: URL;
   try {
     url = new URL(baseURL);
   } catch {
-    throw invalidOptions("the chat base URL is not a valid URL.");
+    throw invalidOptions(`the ${label} base URL is not a valid URL.`);
   }
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && loopbackHosts.has(url.hostname))) {
-    throw invalidOptions("the chat base URL must use HTTPS (HTTP only on a loopback host).");
+  if (url.protocol !== "https:" && url.protocol !== "http:") {
+    throw invalidOptions(`the ${label} base URL must use HTTP(S).`);
+  }
+  // The bearer token must not cross the network in the clear.
+  if (url.protocol === "http:" && !loopbackHosts.has(url.hostname)) {
+    throw invalidOptions(`the ${label} base URL must use HTTPS except on a loopback host.`);
   }
   if (url.username || url.password || url.search || url.hash) {
-    throw invalidOptions("the chat base URL must not carry credentials, a query or a fragment.");
+    throw invalidOptions(
+      `the ${label} base URL must not carry credentials, a query or a fragment.`,
+    );
   }
+  return url;
+}
+
+/**
+ * OpenAI-compatible base URLs carry a path (`/v1`, `/api/v1`), so unlike the
+ * TypeSafe origin a path is kept; credentials, a query or a fragment are not.
+ */
+function chatEndpoint(baseURL: string): string {
+  const url = validatedHTTPURL(baseURL, "chat");
   return `${url.origin}${url.pathname.replace(/\/+$/, "")}/chat/completions`;
+}
+
+/**
+ * OpenRouter System One base URLs carry `/api/v1` (or a proxy path), so a
+ * path is kept while credentials, queries, and fragments remain disallowed.
+ */
+function openRouterSystemOneEndpoint(baseURL: string): string {
+  const url = validatedHTTPURL(baseURL, "OpenRouter");
+  return `${url.origin}${url.pathname.replace(/\/+$/, "")}/systemone`;
 }
 
 /**
@@ -935,20 +1013,8 @@ function chatEndpoint(baseURL: string): string {
  * different endpoint than the one documented.
  */
 function typeSafeEndpoint(baseURL: string): string {
-  let url: URL;
-  try {
-    url = new URL(baseURL);
-  } catch {
-    throw invalidOptions("the TypeSafe base URL is not a valid URL.");
-  }
-  if (url.protocol !== "https:" && url.protocol !== "http:") {
-    throw invalidOptions("the TypeSafe base URL must use HTTP(S).");
-  }
-  // The bearer token must not cross the network in the clear.
-  if (url.protocol === "http:" && !loopbackHosts.has(url.hostname)) {
-    throw invalidOptions("the TypeSafe base URL must use HTTPS except on a loopback host.");
-  }
-  if (url.username || url.password || url.search || url.hash || url.pathname !== "/") {
+  const url = validatedHTTPURL(baseURL, "TypeSafe");
+  if (url.pathname !== "/") {
     throw invalidOptions(
       "the TypeSafe base URL must be an origin without credentials, path, query or fragment.",
     );

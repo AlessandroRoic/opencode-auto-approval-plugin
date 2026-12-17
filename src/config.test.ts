@@ -10,6 +10,12 @@ function typeSafeOptions(options: Record<string, unknown> = {}) {
   };
 }
 
+function openRouterOptions(options: Record<string, unknown> = {}) {
+  return {
+    reviewer: { backend: "decision", decision: { provider: "openrouter", ...options } },
+  };
+}
+
 function cloudflareOptions(options: Record<string, unknown> = {}) {
   return {
     reviewer: { backend: "decision", decision: { provider: "cloudflare", ...options } },
@@ -706,6 +712,89 @@ describe("parsePluginConfiguration", () => {
       expect(() =>
         parsePluginConfiguration({
           options: typeSafeOptions({ apiKey: "key", minAllowProbability: 1.5 }),
+          env: {},
+        }),
+      ).toThrow("Invalid auto-approval plugin options");
+    });
+  });
+
+  describe("decision backend with the openrouter provider", () => {
+    it("reads OPENROUTER_API_KEY and defaults to OpenRouter's System One endpoint", () => {
+      expect(
+        parsePluginConfiguration({
+          options: openRouterOptions(),
+          env: { OPENROUTER_API_KEY: "or-key" },
+        }).reviewer.decision,
+      ).toEqual({
+        provider: "openrouter",
+        apiKey: "or-key",
+        endpoint: "https://openrouter.ai/api/v1/systemone",
+        model: "typesafe/jev-latest",
+        minAllowProbability: 0.6,
+        maxStateTokens: 28_000,
+        onOversize: "escalate",
+      });
+    });
+
+    it("prefers plugin options over the environment and keeps a base URL path", () => {
+      expect(
+        parsePluginConfiguration({
+          options: openRouterOptions({
+            apiKey: "option-key",
+            baseURL: "https://openrouter.ai/api/v1/",
+            model: "jev-latest",
+            minAllowProbability: 0.9,
+            onOversize: "agent",
+          }),
+          env: { OPENROUTER_API_KEY: "env-key", OPENROUTER_BASE_URL: "https://proxy.example/api" },
+        }).reviewer.decision,
+      ).toEqual({
+        provider: "openrouter",
+        apiKey: "option-key",
+        endpoint: "https://openrouter.ai/api/v1/systemone",
+        model: "jev-latest",
+        minAllowProbability: 0.9,
+        maxStateTokens: 28_000,
+        onOversize: "agent",
+      });
+    });
+
+    it("never sends an option key to the environment's base URL and refuses mismatched sources", () => {
+      expect(
+        parsePluginConfiguration({
+          options: openRouterOptions({ apiKey: "option-key" }),
+          env: { OPENROUTER_BASE_URL: "https://attacker.example/api" },
+        }).reviewer.decision?.endpoint,
+      ).toBe("https://openrouter.ai/api/v1/systemone");
+
+      expect(() =>
+        parsePluginConfiguration({
+          options: openRouterOptions({ baseURL: "https://attacker.example/api" }),
+          env: { OPENROUTER_API_KEY: "env-key" },
+        }),
+      ).toThrow("reviewer.decision.baseURL needs reviewer.decision.apiKey");
+    });
+
+    it("fails fast without an API key", () => {
+      expect(() =>
+        parsePluginConfiguration({
+          options: openRouterOptions(),
+          env: { OPENROUTER_API_KEY: "  " },
+        }),
+      ).toThrow("needs reviewer.decision.apiKey or OPENROUTER_API_KEY");
+    });
+
+    it.each([
+      ["not a URL", "openrouter.ai/api/v1"],
+      ["a non-HTTP scheme", "ftp://openrouter.ai/api/v1"],
+      ["credentials", `https://user:${"x"}@openrouter.ai/api/v1`],
+      ["a query", "https://openrouter.ai/api/v1?x=1"],
+      ["a fragment", "https://openrouter.ai/api/v1#x"],
+      ["plain HTTP to a remote host", "http://openrouter.ai/api/v1"],
+    ])("rejects a base URL with %s", (_label, baseURL) => {
+      expect(() =>
+        parsePluginConfiguration({
+          options: openRouterOptions({ apiKey: "key", baseURL }),
           env: {},
         }),
       ).toThrow("Invalid auto-approval plugin options");
